@@ -23,6 +23,18 @@ Open [localhost:2455](http://localhost:2455) → Add account → Done.
 
 Next: point your coding agent at codex-lb — see [Client Setup](client-setup.md).
 
+## Run the alexeichhorn fork from main
+
+After the first successful [main wheel build](https://github.com/alexeichhorn/codex-lb/actions/workflows/main-wheel.yml), run the proxy with the dashboard included. You only need uv.
+
+```bash
+uvx --no-cache --from https://github.com/alexeichhorn/codex-lb/releases/download/main-wheel/codex_lb-0.dev0-py3-none-any.whl codex-lb
+```
+
+The [rolling prerelease](https://github.com/alexeichhorn/codex-lb/releases/tag/main-wheel) reuses the same wheel URL and shows the source commit beside the download. `--no-cache` fetches the wheel and its dependencies on each launch so uvx picks up new builds even when the version stays the same.
+
+*Spec: [release-automation](https://github.com/alexeichhorn/codex-lb/tree/main/openspec/specs/release-automation)*
+
 ## Remote setup (bootstrap token)
 
 When accessing the dashboard remotely for the first time, a bootstrap token is required to set the initial password.
