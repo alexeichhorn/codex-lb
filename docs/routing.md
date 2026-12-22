@@ -142,6 +142,12 @@ allowed by the same model capabilities as regular Responses. Terminal
 
 Owning spec: [Responses API compatibility](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/responses-api-compat).
 
+The default outgoing WebSocket limit is 128 MiB per serialized `response.create`,
+including history and proxy metadata. The proxy checks the size again before
+sending. Upstream servers may enforce a smaller limit. Incoming SSE events
+and WebSocket messages keep their 16 MiB default. The inline-image bridge
+uses its separate 64 MiB limit.
+
 With automatic upstream transport and the default `smart` HTTP policy, Responses
 and subscription-backed Chat Completions can reuse upstream WebSocket connections
 when requests carry response/cache/session identifiers, a `conversation`, tool

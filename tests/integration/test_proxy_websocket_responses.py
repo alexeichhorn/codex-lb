@@ -10960,6 +10960,27 @@ def test_backend_responses_websocket_native_burst_reaches_completion(app_instanc
     assert all(socket._pump_task.done() for socket in sockets)
 
 
+def test_backend_websocket_preserves_audio_history_larger_than_receive_limit(app_instance, monkeypatch, tmp_path):
+    upstream = _SequencedUpstreamWebSocket([], deferred_message_batches=[_websocket_response_batch("resp_audio")])
+    _install_pinned_websocket(monkeypatch, account=Account(id="acct_audio"), upstreams=lambda: upstream)
+    monkeypatch.setattr(proxy_module, "_OVERSIZED_RESPONSE_CREATE_DUMP_DIR", tmp_path)
+    audio = {"type": "input_audio", "input_audio": {"format": "wav", "data": "A" * (16 * 1024 * 1024)}}
+    history = [
+        {"role": "user", "content": [audio]},
+        {"role": "assistant", "content": [{"type": "output_text", "text": "done"}]},
+        {"type": "compaction_trigger"},
+    ]
+
+    with TestClient(app_instance) as client:
+        with client.websocket_connect("/backend-api/codex/responses") as websocket:
+            websocket.send_json({"type": "response.create", "model": "gpt-5.4", "instructions": "", "input": history})
+            assert websocket.receive_json()["type"] == "response.created"
+            assert websocket.receive_json()["type"] == "response.completed"
+
+    (sent,) = upstream.sent_text
+    assert json.loads(sent)["input"] == history
+
+
 _HOSTED_SCREENSHOT_TURN: list[dict[str, Any]] = [
     {"role": "user", "content": [{"type": "input_text", "text": "continue"}]},
     {"type": "computer_call", "call_id": "call-screenshot", "action": {"type": "screenshot"}},
