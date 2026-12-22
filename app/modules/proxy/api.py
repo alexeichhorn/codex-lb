@@ -5002,15 +5002,7 @@ async def _select_compact_model_source_with_continuity(
             return None, False
     # A disabled source cannot veto an existing native owner. Returning to the
     # compact service keeps complete owner-conflict reconciliation in one place.
-    # Probe the untrimmed input sent to external sources rather than native
-    # ``to_payload()`` so native compact trimming neither drops pinned native
-    # file references before dispatch nor applies native compact size limits
-    # during source selection.
-    file_owner_account_id = await context.service._resolve_file_account_for_responses(
-        payload,
-        request.headers,
-        trim_compact_input=False,
-    )
+    file_owner_account_id = await context.service._resolve_file_account_for_responses(payload, request.headers)
     if file_owner_account_id is not None:
         return None, True
     previous_response_id = getattr(payload, "previous_response_id", None)
@@ -6839,10 +6831,6 @@ async def _stream_responses(
                     prompt_cache_key_alias = payload.model_extra.get("promptCacheKey")
                     if isinstance(prompt_cache_key_alias, str) and "prompt_cache_key" not in compact_payload_data:
                         compact_payload_data["prompt_cache_key"] = prompt_cache_key_alias
-                # The main /responses route trims the terminal trigger before
-                # compaction so the compact budget and image elision see only
-                # the history to summarize. The upstream /compact contract
-                # still requires exactly one terminal trigger on the wire.
                 compact_payload_data["input"] = [
                     *compact_trigger_input,
                     {"type": "compaction_trigger"},
@@ -6852,10 +6840,6 @@ async def _stream_responses(
                 if payload.conversation is not None:
                     compact_payload_data["conversation"] = payload.conversation
                 compact_payload = ResponsesCompactRequest.model_validate(compact_payload_data)
-                # Validate the exact compact wire payload before admission or
-                # reservation work so an untrimmable trigger is a client 400,
-                # not a late service exception that reaches the global 500.
-                compact_payload.to_payload()
         except ClientPayloadError as exc:
             error = openai_client_payload_error(exc)
             return _logged_error_json_response(request, 400, error)

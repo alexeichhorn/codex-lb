@@ -145,24 +145,28 @@ async def test_trailing_slash_responses_route_bounds_chunked_body_without_redire
 
 
 @pytest.mark.asyncio
-async def test_aliased_responses_budget_preserves_real_proxy_authorization(app_instance, monkeypatch):
-    monkeypatch.setattr(request_body_limit_module, "MAX_DECOMPRESSED_BODY_BYTES", 8)
+@pytest.mark.parametrize(
+    "path", ["/backend-api/codex/v1/responses/", "/backend-api/codex/responses/compact", "/v1/responses/compact"]
+)
+@pytest.mark.parametrize("encoded", [False, True], ids=["raw", "zstd"])
+async def test_responses_budget_preserves_real_proxy_authorization(app_instance, monkeypatch, path, encoded):
+    monkeypatch.setattr(request_body_limit_module, "MAX_DECOMPRESSED_BODY_BYTES", 128)
     monkeypatch.setattr(request_body_limit_module, "MAX_DECOMPRESSED_RESPONSES_BODY_BYTES", 256)
-    body = json.dumps(
-        {
-            "model": "gpt-5.1",
-            "input": "valid body that is larger than the general ingress budget",
-        }
-    ).encode("utf-8")
-    assert 8 < len(body) <= 256
+    body = json.dumps({"model": "gpt-5.1", "instructions": "x" * 160, "input": []}).encode()
+    assert 128 < len(body) <= 256
+    headers = {"Content-Type": "application/json"}
+    if encoded:
+        body = zstd.ZstdCompressor().compress(body)
+        assert len(body) < 128
+        headers["Content-Encoding"] = "zstd"
 
     async with app_instance.router.lifespan_context(app_instance):
         transport = ASGITransport(app=app_instance, client=("203.0.113.11", 50001))
         async with AsyncClient(transport=transport, base_url="http://lb.example") as remote_client:
             response = await remote_client.post(
-                "/backend-api/codex/v1/responses/",
+                path,
                 content=_ChunkedBody(body[:16], body[16:]),
-                headers={"Content-Type": "application/json"},
+                headers=headers,
             )
 
     assert response.status_code == 401

@@ -11,7 +11,6 @@ from typing import Final
 
 # General raw and decompressed request-body budget for every guarded HTTP path.
 MAX_DECOMPRESSED_BODY_BYTES: Final[int] = 32 * 1024 * 1024
-# Responses ingress (``/v1/responses``, ``/backend-api/codex/responses``): Codex
-# clients resend the whole conversation history (inline screenshots included) in
-# one request after a reconnect, so this budget is deliberately larger.
+# Both reconnects and compaction can send the full conversation history,
+# including inline screenshots, in a single Responses request.
 MAX_DECOMPRESSED_RESPONSES_BODY_BYTES: Final[int] = 128 * 1024 * 1024

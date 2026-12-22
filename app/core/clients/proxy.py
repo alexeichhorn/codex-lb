@@ -81,7 +81,6 @@ from app.core.errors import (
     synthetic_transport_failure_event,
 )
 from app.core.ingress_limits import MAX_DECOMPRESSED_RESPONSES_BODY_BYTES
-from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.model_registry import get_model_registry
 from app.core.openai.models import CompactResponsePayload, OpenAIError, normalize_compaction_item_id
 from app.core.openai.parsing import (
@@ -94,7 +93,6 @@ from app.core.openai.requests import (
     ResponsesRequest,
     hosted_computer_screenshot_count,
     hosted_computer_screenshot_note,
-    validate_compact_input_wire_budget,
 )
 from app.core.resilience.circuit_breaker import (
     CircuitBreaker,
@@ -5389,21 +5387,7 @@ class _CompactCommandTransport:
             payload_dict,
             preferred_order=native_header_order,
         )
-        # Strictly before the wire-budget check: a request sitting on the
-        # response.create byte ceiling must be validated against the size it is
-        # actually sent at, not the pre-injection size.
         apply_thread_cache_identity(payload_dict, self.thread_cache_identity)
-        try:
-            validate_compact_input_wire_budget(payload_dict)
-        except ClientPayloadError as exc:
-            error = openai_error(
-                exc.code or "invalid_request_error",
-                str(exc),
-                error_type=exc.error_type or "invalid_request_error",
-            )
-            if exc.param is not None:
-                error["error"]["param"] = exc.param
-            raise ProxyResponseError(400, error) from exc
         now = time.monotonic()
         compact_timeout_seconds = _remaining_total_timeout(
             compact_timeout_seconds,

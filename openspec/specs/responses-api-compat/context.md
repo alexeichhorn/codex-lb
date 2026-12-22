@@ -256,6 +256,21 @@ retry once with full local history. If the original request already contained a
 self-contained full resend, codex-lb instead reconnects and replays that body
 without the rejected anchor.
 
+## HTTP compaction size
+
+Clients send the full history before compaction can shorten it. A 34.7 MiB
+conversation fits a regular Responses request but exceeds the general HTTP
+limit, even if compression makes it small on the wire. Both guards use the
+same [Responses budget](spec.md#requirement-http-compaction-shares-the-responses-body-budget)
+for the two compact paths.
+
+Dividing serialized JSON length by four used to count image bytes and
+escaped characters as if they were ordinary text. That could discard a
+tool result or reject a valid request before it reached the model.
+[Compact forwarding](spec.md#requirement-compaction-forwards-normalized-history-without-a-token-estimate)
+keeps the normalized input intact. The upstream can still reject a request
+that exceeds the model's context window.
+
 ## Direct external compact forwarding
 
 Explicit compact requests use the configured Responses source when native

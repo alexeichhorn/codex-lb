@@ -52,6 +52,12 @@ supports_standalone_web_search = true # requires codex-lb >= 1.22.0
 requires_openai_auth = true # required for codex app
 ```
 
+Regular Responses and remote compaction requests share a
+[128 MiB HTTP body limit](https://github.com/Soju06/codex-lb/blob/main/openspec/specs/responses-api-compat/spec.md#requirement-http-compaction-shares-the-responses-body-budget).
+If the request exceeds that limit on the wire or after decompression, Codex LB
+returns HTTP 413 `payload_too_large`. Codex LB forwards the full normalized
+history for compaction. The upstream model's context window still applies.
+
 ### Model discovery in the Codex app
 
 For a custom provider using API-key authentication through `env_key`, set an

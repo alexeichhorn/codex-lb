@@ -47,7 +47,7 @@ def estimate_api_key_request_usage(
     send. Native callers can share their pristine ``payload.to_payload()``
     result instead of serializing twice. Source compact callers supply their
     source projection because native serialization removes tool definitions
-    and can trim history that the source still receives.
+    that the source still receives.
     """
 
     if upstream_payload is None:

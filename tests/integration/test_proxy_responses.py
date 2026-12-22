@@ -1732,7 +1732,7 @@ async def test_proxy_responses_401_token_expired_blocks_refresh_warning_account_
 
 
 @pytest.mark.asyncio
-async def test_proxy_responses_compaction_trigger_elides_required_tool_image_and_streams_item(
+async def test_proxy_responses_compaction_trigger_preserves_tool_image_and_streams_item(
     async_client,
     monkeypatch,
 ):
@@ -1851,16 +1851,7 @@ async def test_proxy_responses_compaction_trigger_elides_required_tool_image_and
     assert [event["sequence_number"] for event in events] == [0, 1, 2, 3]
     assert selection_preferred_ids == [owner_account.id]
     assert seen_payload["model"] == "gpt-5.1"
-    compact_input = cast(list[Mapping[str, object]], seen_payload["input"])
-    assert compact_input[0] == {"role": "user", "content": "hello"}
-    assert compact_input[1]["call_id"] == "call_route_image"
-    assert compact_input[2]["call_id"] == "call_route_image"
-    compact_input_json = json.dumps(compact_input)
-    assert "Image Size: 1512x982." in compact_input_json
-    assert "Omitted inline image bytes that were already observed before compaction" in compact_input_json
-    assert "data:image/png;base64" not in compact_input_json
-    assert compact_input[-1] == {"type": "compaction_trigger"}
-    assert sum(1 for item in compact_input if item.get("type") == "compaction_trigger") == 1
+    assert seen_payload["input"] == payload["input"]
     assert seen_payload["previous_response_id"] == "resp_compact_anchor"
     assert seen_payload["account_id"] == raw_account_id
     compact_payload = cast(Mapping[str, object], seen_payload["payload"])
@@ -2009,7 +2000,7 @@ async def test_proxy_responses_compaction_trigger_preserves_conversation(async_c
 
     async def fake_compact(payload, headers, access_token, account_id, **kwargs):
         del headers, access_token, kwargs
-        seen_payload["payload"] = payload.model_dump(mode="json", exclude_none=True)
+        seen_payload["payload"] = payload.to_payload()
         seen_payload["conversation"] = getattr(payload, "conversation", None)
         seen_payload["account_id"] = account_id
         return CompactResponsePayload.model_validate(
@@ -2028,7 +2019,7 @@ async def test_proxy_responses_compaction_trigger_preserves_conversation(async_c
     payload = {
         "model": "gpt-5.1",
         "input": [
-            {"role": "user", "content": "hello"},
+            {"role": "user", "content": "x" * 500_000},
             {"type": "compaction_trigger"},
         ],
         "conversation": "conv_compact_anchor",
@@ -2056,51 +2047,9 @@ async def test_proxy_responses_compaction_trigger_preserves_conversation(async_c
     assert seen_payload["account_id"] == raw_account_id
     compact_payload = cast(Mapping[str, object], seen_payload["payload"])
     assert compact_payload["conversation"] == "conv_compact_anchor"
+    assert compact_payload["input"] == payload["input"]
     assert "include" not in compact_payload
     assert "stream" not in compact_payload
-
-
-@pytest.mark.asyncio
-async def test_proxy_responses_compaction_trigger_rejects_untrimmable_input_before_admission(
-    async_client,
-    monkeypatch,
-):
-    async def unexpected_admission(*args, **kwargs):
-        del args, kwargs
-        pytest.fail("admission should not run for an untrimmable compaction trigger")
-
-    async def unexpected_limits(*args, **kwargs):
-        del args, kwargs
-        pytest.fail("limit reservation should not run for an untrimmable compaction trigger")
-
-    async def unexpected_compact(*args, **kwargs):
-        del args, kwargs
-        pytest.fail("compact should not run for an untrimmable compaction trigger")
-
-    monkeypatch.setattr(proxy_api_module, "_opportunistic_admission_denial", unexpected_admission)
-    monkeypatch.setattr(proxy_api_module, "_enforce_request_limits", unexpected_limits)
-    monkeypatch.setattr(proxy_module.ProxyService, "compact_responses", unexpected_compact)
-
-    response = await async_client.post(
-        "/backend-api/codex/responses",
-        json={
-            "model": "gpt-5.1",
-            "instructions": "compact this turn",
-            "input": [
-                {"role": "user", "content": "initial instructions"},
-                {"role": "assistant", "content": "middle context " + "y" * 500_000},
-                {"role": "user", "content": "latest request " + "x" * 500_000},
-                {"type": "compaction_trigger"},
-            ],
-            "stream": True,
-        },
-    )
-
-    assert response.status_code == 400
-    error = response.json()["error"]
-    assert error["type"] == "invalid_request_error"
-    assert error["code"] == "responses_compact_input_too_large"
-    assert error["param"] == "input"
 
 
 @pytest.mark.asyncio
