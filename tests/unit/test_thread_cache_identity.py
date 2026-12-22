@@ -17,7 +17,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 
 import aiohttp
 import pytest
@@ -782,19 +782,8 @@ def _compact_request() -> ResponsesCompactRequest:
     )
 
 
-@pytest.fixture
-def compact_budget_spy(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    seen: list[dict[str, Any]] = []
-
-    def spy(payload_dict: dict[str, Any]) -> None:
-        seen.append(copy.deepcopy(payload_dict))
-
-    monkeypatch.setattr(proxy_module, "validate_compact_input_wire_budget", spy)
-    return seen
-
-
-async def _drive_compact(identity: ThreadCacheIdentity | None) -> None:
-    session = AsyncMock()
+async def _drive_compact(identity: ThreadCacheIdentity | None) -> dict[str, Any]:
+    session = MagicMock()
     # The payload and headers are fully built before the POST; failing there
     # keeps the test on the real build path without a live upstream.
     session.post.side_effect = RuntimeError("stop after the payload is built")
@@ -808,24 +797,19 @@ async def _drive_compact(identity: ThreadCacheIdentity | None) -> None:
             thread_cache_identity=identity,
         )
 
-
-@pytest.mark.asyncio
-async def test_compact_shared_mode_payload_is_identical(compact_budget_spy: list[dict[str, Any]]) -> None:
-    await _drive_compact(None)
-    await _drive_compact(_shared())
-
-    assert len(compact_budget_spy) == 2
-    assert compact_budget_spy[1] == compact_budget_spy[0]
+    return session.post.call_args.kwargs["json"]
 
 
 @pytest.mark.asyncio
-async def test_compact_wire_budget_sees_the_injected_prefix(compact_budget_spy: list[dict[str, Any]]) -> None:
-    """The budget check must run against the size actually sent."""
-    await _drive_compact(_isolated())
+async def test_compact_shared_mode_payload_is_identical():
+    assert await _drive_compact(None) == await _drive_compact(_shared())
 
-    validated = compact_budget_spy[0]
-    assert validated["input"][0]["content"][0]["text"] == _isolated().scope_line
-    assert validated["prompt_cache_key"] == f"compact-key-1-{_isolated().token}"
+
+@pytest.mark.asyncio
+async def test_compact_sends_the_injected_prefix():
+    sent = await _drive_compact(_isolated())
+    assert sent["input"][0]["content"][0]["text"] == _isolated().scope_line
+    assert sent["prompt_cache_key"] == f"compact-key-1-{_isolated().token}"
 
 
 # --------------------------------------------------------------------------

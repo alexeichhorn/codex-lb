@@ -150,8 +150,6 @@ class _CompactServiceProtocol(Protocol):
         self,
         payload: ResponsesCompactRequest,
         headers: Mapping[str, str],
-        *,
-        trim_compact_input: bool = True,
     ) -> str | None: ...
 
     async def _resolve_forwarded_file_account_for_responses(
@@ -480,10 +478,6 @@ def _sticky_key_for_compact_request(
     sticky_threads_enabled: bool,
     api_key: ApiKeyData | None = None,
 ) -> _AffinityPolicy:
-    # A compact body is already trimmed, so it rarely extends the ordinary
-    # turns' transcript and will usually mint a new anchor. That is the same
-    # answer the ordinary path gives for a compacted turn, and it is correct:
-    # the upstream prefix cache is cold after compaction.
     resolution = _resolve_prompt_cache_key(
         payload,
         openai_cache_affinity=openai_cache_affinity,
@@ -600,13 +594,9 @@ def _compact_account_neutral_replay_payload(
     fetching — both proxy-injected, account-agnostic, and applied identically
     to the owner send and the replay send, so they are not part of the client
     payload being proven. The serialized history must additionally be a
-    complete resend. ``to_payload`` can still drop history on the wire: it
-    strips poisoned local-compact fallback messages together with their
-    trailing encrypted compaction item, and it trims oversized inputs down to a
-    head, a trim marker, and a tail. Both remain multi-item account-neutral
-    lists. Sending either to a replacement account without the anchor would
-    compact an incomplete conversation, because only the owner can resolve the
-    omitted context from the dropped anchor. So the wire input must be
+    complete resend. Serialization can strip invalid local fallback messages
+    and their encrypted compaction items. Only the original owner can resolve
+    missing history from the anchor, so the wire input must be
     item-for-item identical to the validated request input, must still carry
     more than one item, and must retain prior assistant output ahead of the new
     client input (see ``_compact_replay_history_retains_prior_output``).

@@ -72,8 +72,6 @@ class _FileOpsServiceProtocol(Protocol):
         self,
         payload: ResponsesRequest | ResponsesCompactRequest,
         headers: Mapping[str, str],
-        *,
-        trim_compact_input: bool = True,
     ) -> str | None: ...
 
 
@@ -240,17 +238,12 @@ class _FileOpsMixin:
         self,
         payload: ResponsesRequest | ResponsesCompactRequest,
         headers: Mapping[str, str],
-        *,
-        trim_compact_input: bool = True,
     ) -> str | None:
         """Resolve a ``preferred_account_id`` from durable ``input_file.file_id`` pins."""
         proxy = cast(_FileOpsServiceProtocol, self)
         del headers
 
-        input_value = payload.input
-        if trim_compact_input and isinstance(payload, ResponsesCompactRequest):
-            input_value = payload.to_payload().get("input")
-        file_ids = extract_input_file_ids(input_value)
+        file_ids = extract_input_file_ids(payload.input)
         if not file_ids:
             return None
 

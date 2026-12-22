@@ -4149,10 +4149,8 @@ input prefix. The presence of the `additional_tools` item in the normalized
 input array MUST be the authoritative signal that the request uses Responses
 Lite.
 
-If compact-request size handling trims oversized conversation history, it MUST
-retain the `additional_tools` item and its immediately following developer
-instructions message. The resulting compact payload MUST therefore retain the
-body signal needed to synthesize the canonical Lite header.
+Compact requests MUST retain the `additional_tools` item and its adjacent
+developer instructions in their original order regardless of history size.
 
 For a Responses Lite body, upstream HTTP Responses and compact requests MUST
 include the canonical `x-openai-internal-codex-responses-lite: true` header.
@@ -4209,13 +4207,10 @@ item.
   `x-openai-internal-codex-responses-lite: true`
 - **AND** the original inbound Lite header value is not forwarded verbatim
 
-#### Scenario: Compact trimming retains the Lite prefix
+#### Scenario: Large compact requests retain the Lite prefix
 
-- **GIVEN** an oversized Responses Lite compact input whose tool bundle exceeds
-  the normally retained head budget
-- **WHEN** compact size handling trims conversation history
-- **THEN** the `additional_tools` item and adjacent developer instructions stay
-  in their original order
+- **WHEN** a compact request includes a large Responses Lite tool bundle
+- **THEN** the upstream input retains the bundle and adjacent developer instructions
 - **AND** the upstream compact request includes the canonical Lite header
 
 #### Scenario: Websocket uses a per-request Lite marker
@@ -4552,11 +4547,7 @@ upstream unchanged and in its original input position. This preservation MUST
 hold both when the request is validated and when the request is serialized for
 upstream delivery, and it exempts the item from input sanitization: keys such
 as `reasoning_content`, `reasoning_details`, `tool_calls`, and `function_call`
-MUST NOT be stripped from a preserved item. When compact requests exceed the
-upstream input budget and
-the service trims the input middle, preserved non-message `system`/`developer`
-items MUST be treated as trim anchors and retained in the trimmed payload
-rather than replaced by the trim marker. When a non-message
+MUST NOT be stripped from a preserved item. When a non-message
 `system`/`developer` item is preserved and the request carries no top-level
 `instructions` and no hoistable instruction messages, the service MUST default
 `instructions` to the empty string so the request still validates and
@@ -4593,14 +4584,10 @@ top-level `instructions` unchanged.
 - **AND** the directive item remains in `input` unchanged, including in the
   upstream-serialized payload
 
-#### Scenario: preserved directive survives compact input trimming
+#### Scenario: Large compact history preserves developer directives
 
-- **WHEN** a compact request is large enough to trigger upstream input
-  trimming and its input middle contains a typed, non-message
-  `system`/`developer` item such as
-  `{"type": "future_directive", "role": "developer", ...}`
-- **THEN** the trimmed upstream payload retains the item unchanged
-- **AND** the item is not replaced by the trim marker
+- **WHEN** a large compact request contains a typed non-message developer directive between messages
+- **THEN** the upstream input retains the directive unchanged in its original position
 
 #### Scenario: typeless system messages keep hoisting behavior
 
@@ -4610,126 +4597,7 @@ top-level `instructions` unchanged.
 
 ### Requirement: Responses Lite follow-up transformations fail closed
 
-After a request is classified as Responses Lite shaped, the service MUST preserve required Lite state through compact preparation, MUST validate the final transformed compact input against the upstream JSON wire budget, MUST reject policy rewrites to catalog-confirmed non-Lite models, and MUST suppress replayed code-mode side effects without collapsing distinct call identities. Compact trimming MAY omit a complete terminal non-state, non-side-effecting tool pair only when the pair plus required anchors and trim markers cannot fit the upstream wire budget. A latest output anchored by `previous_response_id` or a non-empty `conversation` remains required only when its matching call is absent from supplied input. A supplied call matches an output only when both `call_id` and the function/custom/apply-patch protocol variant are compatible. An unmatched latest tool call and a terminal tool call or matching pair classified as side-effecting by the canonical tool-safety classifier remain required compact context and MUST fail closed with `responses_compact_input_too_large` when they cannot fit. These guards MUST NOT weaken the body-derived Lite signal or trusted previous-response linkage rules. When already-observed inline image bytes alone make a required latest tool result too large, compact preparation MUST replace only those image bytes with an explicit textual omission marker rather than permanently poisoning the thread; this image-byte relaxation MUST NOT weaken fail-closed handling for oversized textual state.
-
-#### Scenario: Oversized compact input keeps the Lite prelude
-- **WHEN** compact input trimming is required for a Responses Lite request
-- **THEN** every required `additional_tools` item remains in the upstream input
-- **AND** typed and role-only system/developer state remains in the upstream input
-
-#### Scenario: Compact input keeps a latest tool pair that fits
-- **WHEN** compact trimming is required, the latest input item is a non-state, non-side-effecting tool call or tool output, and its complete pair fits with required anchors and trim markers
-- **THEN** the latest item remains in the upstream input
-- **AND** any matching call or output present in the supplied input is retained with it
-
-#### Scenario: Oversized non-state tool tail leaves room for trim markers
-- **WHEN** the latest input item is a non-state, non-side-effecting tool call or output whose complete pair cannot fit with required anchors and trim markers
-- **THEN** the service omits the call and output together and represents the omission with a compact-trim marker
-- **AND** it does not return `responses_compact_input_too_large` solely because the pair fit before marker framing
-- **AND** the marker does not claim omitted terminal context was preserved
-
-#### Scenario: Continuity-anchored latest tool output remains required
-- **WHEN** a compact request carries `previous_response_id` or a non-empty `conversation` and its latest input item is a tool output without a matching call in the supplied input
-- **THEN** the output remains in the upstream input because its call belongs to the prior response
-- **AND** the service returns `responses_compact_input_too_large` when that required output cannot fit
-
-#### Scenario: Ordinary non-patch paired tail may be omitted
-- **WHEN** a compact request carries `previous_response_id` or a non-empty `conversation` and its latest ordinary, non-`apply_patch` tool output has a matching call in supplied input
-- **THEN** compact trimming MAY omit the complete pair when it cannot fit
-- **AND** this allowance does not apply to an `apply_patch` call or output
-
-#### Scenario: Reused call ID from another tool variant does not satisfy continuity
-- **WHEN** a compact request carries `previous_response_id` or a non-empty `conversation` and its latest tool
-  output reuses the `call_id` of an incompatible function/custom/apply-patch
-  call variant in supplied input
-- **THEN** the latest output remains required as continuity from the previous response
-- **AND** the incompatible supplied call is not retained as its pair
-
-#### Scenario: Oversized latest unmatched tool call fails closed
-- **WHEN** the latest compact input item is an unmatched tool call that cannot fit the compact wire budget
-- **THEN** the service returns `responses_compact_input_too_large` rather than representing the call with a compact-trim marker
-
-#### Scenario: Side-effecting tail remains required
-- **WHEN** the latest compact input item is an `apply_patch_call`, `apply_patch_call_output`, or a tool call or matching pair classified as side-effecting by the canonical tool-safety classifier
-- **THEN** the item and any matching counterpart remain required compact context
-- **AND** the service returns `responses_compact_input_too_large` rather than omitting the side-effecting patch record when they cannot fit
-
-#### Scenario: Reused call IDs keep only the required occurrence
-- **WHEN** an older tool call and a required state-tool call reuse the same call ID
-- **THEN** compact trimming retains the output matched to the required state-call occurrence
-- **AND** it does not retain an oversized historical output solely because its earlier call reused that ID
-
-#### Scenario: Exact-budget backtracking drops an optional tool pair together
-- **WHEN** optional tool context fits the approximate item budget but trim-marker framing exceeds the exact wire cap
-- **THEN** backtracking removes the optional call and its matching output as one group
-- **AND** it does not re-add either counterpart while preserving every required item
-
-#### Scenario: Oversized inline image does not poison terminal compaction
-- **WHEN** compact input exceeds the upstream limit because a required latest eligible tool output contains an inline data-URL image that the model already observed
-- **THEN** compact preparation retains the tool call and output identities
-- **AND** first uses lossless context trimming when that can fit the request
-- **AND** replaces only the inline image bytes with an explicit textual omission marker
-- **AND** replaces an eligible legacy Chat `image_url` content part as a whole
-  with a schema-valid text part before any generic string substitution
-- **AND** preserves the other textual parts of the tool output
-- **AND** accepted file-backed `input_file` references remain unchanged
-- **AND** hosted `computer_call_output` screenshots remain fail-closed until a
-  schema-valid compact placeholder is defined
-- **AND** non-image required content that cannot fit still returns
-  `responses_compact_input_too_large`
-
-### Requirement: Compact trimming preserves prioritised historical side effects
-
-The service MUST retain recognised historical side-effect tool calls as bounded
-priority context when an oversized compact input is trimmed. It MUST use the
-same side-effect classifier as downstream replay
-deduplication. This includes code-mode `exec` and `collaboration` wrapper calls
-as well as their lower-level tool spellings and recognised parallel batches.
-
-For each retained historical side effect, compact trimming MUST retain its
-matching call and output together. The service MUST reserve space for that
-complete pair before selecting optional ordinary head or tail context. Required
-state anchors and the current required item remain mandatory; if they leave no
-room for a historical pair, the service MAY drop that pair together and retain a
-trim marker instead.
-
-A recognised side-effect call without a non-empty `call_id` MUST NOT be
-retained as a historical side-effect anchor, because it cannot form a verified
-call/output pair.
-
-#### Scenario: Code-mode side effect survives an oversized compact input
-
-- **WHEN** an oversized compact input contains a historical custom `exec` or
-  `collaboration` call with its matching output outside required state context
-- **THEN** the trimmed upstream input retains both the call and its output when
-  the pair fits with required state
-- **AND** optional ordinary tail context is dropped before that pair
-
-#### Scenario: Historical side-effect pair cannot fit with required state
-
-- **WHEN** required state anchors and the current required item leave no room
-  for a historical side-effect call and its matching output
-- **THEN** compact trimming drops the entire historical pair
-- **AND** it does not retain only one member of that pair
-
-#### Scenario: Side-effect call lacks a usable pair key
-
-- **WHEN** an oversized compact input contains a recognised historical
-  side-effect call without a non-empty `call_id`
-- **THEN** compact trimming does not preserve that call as a side-effect anchor
-- **AND** it does not emit an unpaired historical side-effect call upstream
-
-#### Scenario: Final compact wire expansion is rejected locally
-
-- **WHEN** Unicode escaping, JSON array framing, or image inlining makes the final compact input exceed the upstream limit
-- **THEN** the service returns `responses_compact_input_too_large` before an upstream attempt
-- **AND** any API-key reservation is released
-- **AND** no upstream account is penalized
-
-#### Scenario: Terminal compaction trigger validates before admission
-
-- **WHEN** a streaming Responses request ends with `compaction_trigger` and its derived compact input cannot fit
-- **THEN** the service returns the same invalid-client-payload response before admission, reservation, account selection, or upstream compact work
+After a request is classified as Responses Lite shaped, the service MUST preserve required Lite state through compact preparation, reject policy rewrites to catalog-confirmed non-Lite models, and suppress replayed code-mode side effects without collapsing distinct call identities.
 
 #### Scenario: Enforced non-Lite model rejects Lite input
 
@@ -4745,6 +4613,30 @@ call/output pair.
 
 - **WHEN** request history has different call IDs with identical code-mode source text and matching outputs
 - **THEN** every call and matching output remains in the forwarded history
+
+### Requirement: Compaction forwards normalized history without a token estimate
+
+For standalone compact requests and terminal compaction triggers, the proxy MUST forward the normalized history in order. It MUST NOT trim input, replace images, or reject requests based on a local token estimate, including after image inlining. Existing transport limits, file ownership, authorization and upstream error handling MUST still apply.
+
+#### Scenario: Large history reaches upstream
+
+- **WHEN** an admitted compact request includes a large tool result followed by a large user message
+- **THEN** the upstream request includes both items in order without omission markers
+
+#### Scenario: Image inlining expands the input
+
+- **WHEN** image inlining expands the serialized compact input beyond 400,000 characters
+- **THEN** the proxy sends the expanded image to the upstream
+
+#### Scenario: Retained input references an uploaded file
+
+- **WHEN** a large historical message references a file pinned to one account
+- **THEN** the compact request remains bound to that account
+
+#### Scenario: Upstream context limit is exceeded
+
+- **WHEN** the upstream rejects a compact request because its context window is full
+- **THEN** the proxy surfaces the upstream error through the normal error path without retrying with truncated history
 
 ### Requirement: Reasoning summaries omit blank HTML comment placeholders
 
@@ -6779,6 +6671,20 @@ This transport-ingress 413 applies before parsing and is distinct from the exist
 - **WHEN** a Responses HTTP request fits the raw and decompressed transport-ingress budget
 - **AND** its serialized `response.create` still exceeds the upstream websocket budget after historical slimming
 - **THEN** the existing application-level guard returns HTTP 400 with `error.code = payload_too_large`, `error.type = invalid_request_error`, and `error.param = input`
+
+### Requirement: HTTP compaction shares the Responses body budget
+
+The HTTP ingress guards MUST apply the 128 MiB Responses budget to both raw and decompressed bodies on `/backend-api/codex/responses/compact` and `/v1/responses/compact`. Other paths MUST retain their existing limits.
+
+#### Scenario: Conversation exceeds the general budget
+
+- **WHEN** a compact request exceeds 32 MiB but both representations fit the Responses budget
+- **THEN** the request proceeds to normal authorization and validation
+
+#### Scenario: Compaction exceeds the Responses budget
+
+- **WHEN** either the raw or decompressed compact body exceeds the Responses budget
+- **THEN** the service returns HTTP 413 with `error.code = payload_too_large` and `error.type = invalid_request_error` before forwarding
 
 ### Requirement: Thread-goal OpenAPI operations have unique stable identifiers
 The generated OpenAPI document MUST assign a unique `operationId` to every documented HTTP operation. The GET and POST operations at `/backend-api/codex/thread/goal/get` MUST remain available through the same runtime behavior and MUST expose the deterministic identifiers `thread_goal_get_backend_api_codex_thread_goal_get_get` and `thread_goal_get_backend_api_codex_thread_goal_get_post`, respectively. Correcting this schema metadata MUST NOT change either method's authentication, dependency, request forwarding, upstream operation, response status, or response payload behavior.
@@ -9639,7 +9545,7 @@ state, so the shared account-neutral rules — which the HTTP bridge replay path
 apply to pre-transport serializations — retain their meaning. It
 MUST require that serialized `input` to be a list of more than one item that is item-for-item
 identical to the validated request `input`, so that no request whose wire history is dropped
-or trimmed — including single-item collapse and oversized-input trim markers — is ever
+or shortened during normalization is ever
 replayed on another account, which could not resolve the omitted owner-resident context. It
 MUST validate that same serialized payload against the shared account-neutral fresh-replay
 rules: self-contained tool call/output pairing, no server-assigned item ids, no encrypted or
@@ -9736,7 +9642,7 @@ the remaining eligible accounts with fallback enabled.
 
 #### Scenario: History the wire serializer shortens stays fail-closed
 
-- **GIVEN** a pinned compact request whose `input` loses history when serialized for upstream, either collapsing to a single item or being trimmed to a head, trim marker, and tail
+- **GIVEN** a pinned compact request whose `input` loses history when serialized for upstream, for example after removal of an invalid local fallback
 - **WHEN** the quota-excluded pinned owner cannot be selected
 - **THEN** the request fails with the existing selection or upstream error
 - **AND** the proxy does not replay the shortened history on another account

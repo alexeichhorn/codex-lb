@@ -9,7 +9,6 @@ from aiohttp import web
 
 import app.modules.proxy.service as proxy_module
 from app.core.openai.models import CompactResponsePayload
-from app.core.openai.requests import ResponsesCompactRequest
 from app.db.session import SessionLocal
 from app.modules.proxy.durable_bridge_repository import DurableBridgeRepository, durable_bridge_api_key_scope
 from tests.integration.compact_test_helpers import _make_auth_json
@@ -227,7 +226,7 @@ async def test_compact_previous_response_owner_precedes_assigned_source(async_cl
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False], ids=["enabled-source", "disabled-source"])
 @pytest.mark.parametrize("route", ["/v1/responses/compact", "/backend-api/codex/responses/compact"])
-async def test_compact_native_file_beyond_native_trim_window_precedes_source(async_client, monkeypatch, route, enabled):
+async def test_compact_native_file_in_large_history_precedes_source(async_client, monkeypatch, route, enabled):
     await _import_native_account(async_client)
     await _enable_api_key_auth(async_client)
     created = await async_client.post("/api/api-keys/", json={"name": "trimmed-pinned-compact-key"})
@@ -238,6 +237,7 @@ async def test_compact_native_file_beyond_native_trim_window_precedes_source(asy
     source_requests = []
 
     async def native_compact(payload, headers, access_token, account_id):
+        assert file_id in json.dumps(payload.to_payload()["input"])
         native_accounts.append(account_id)
         return CompactResponsePayload.model_validate(
             {"object": "response.compaction", "output": [{"type": "compaction", "encrypted_content": "native"}]}
@@ -274,7 +274,6 @@ async def test_compact_native_file_beyond_native_trim_window_precedes_source(asy
             {"role": "user", "content": [{"type": "input_text", "text": "4" * 120_000}]},
         ],
     }
-    assert file_id not in json.dumps(ResponsesCompactRequest.model_validate(body).to_payload()["input"])
 
     async with stub_source_upstreams() as start:
         base = await start(source)

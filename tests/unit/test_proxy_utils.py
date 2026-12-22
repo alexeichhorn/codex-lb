@@ -15239,69 +15239,6 @@ def test_responses_wire_payload_normalizes_internal_duplicate_compaction_trigger
     ]
 
 
-def test_compact_wire_payload_omits_oversized_optional_tool_tail_even_with_terminal_trigger():
-    payload = proxy_module.ResponsesCompactRequest.model_validate(
-        {
-            "model": "gpt-5.1",
-            "instructions": "",
-            "input": [
-                {
-                    "type": "function_call",
-                    "name": "read_file",
-                    "call_id": "call_route_tail",
-                    "arguments": "x" * 450_000,
-                },
-                {
-                    "type": "function_call_output",
-                    "call_id": "call_route_tail",
-                    "output": "latest ordinary result",
-                },
-                {"type": "compaction_trigger"},
-            ],
-        }
-    )
-
-    dumped = payload.to_payload()
-    compact_input = cast(list[dict[str, object]], dumped["input"])
-
-    assert compact_input[-1] == {"type": "compaction_trigger"}
-    assert all(item.get("call_id") != "call_route_tail" for item in compact_input if isinstance(item, dict))
-    assert "[compact trim]" in json.dumps(compact_input)
-    assert "latest ordinary result" not in json.dumps(compact_input)
-
-
-def test_compact_discard_consumed_continuity_output_pairs_treats_terminal_trigger_as_suffix():
-    input_items: list[JsonValue] = [
-        {
-            "type": "function_call",
-            "name": "read_file",
-            "call_id": "call_reused",
-            "arguments": '{"path":"old.txt"}',
-        },
-        {
-            "type": "function_call_output",
-            "call_id": "call_reused",
-            "output": "consumed old output",
-        },
-        {
-            "type": "function_call_output",
-            "call_id": "call_reused",
-            "output": "latest output from the prior response",
-        },
-        {"type": "compaction_trigger"},
-    ]
-    selected_indices = {0, 1, 2, 3}
-    required_indices = {2, 3}
-
-    openai_requests_module._compact_discard_consumed_continuity_output_pairs(
-        input_items,
-        selected_indices=selected_indices,
-        required_indices=required_indices,
-    )
-
-    assert selected_indices == {2, 3}
-
-
 @pytest.mark.asyncio
 async def test_compact_responses_without_trigger_canonicalization_hits_upstream_duplicate_trigger_error(monkeypatch):
     class Settings:
@@ -15429,7 +15366,7 @@ async def test_compact_responses_without_trigger_canonicalization_hits_upstream_
 
 
 @pytest.mark.asyncio
-async def test_compact_responses_rejects_image_inlining_that_exceeds_wire_budget(monkeypatch):
+async def test_compact_responses_forwards_large_inlined_image(monkeypatch):
     class Settings:
         upstream_base_url = "https://chatgpt.com/backend-api"
         upstream_connect_timeout_seconds = 1.0
@@ -15470,25 +15407,17 @@ async def test_compact_responses_rejects_image_inlining_that_exceeds_wire_budget
             ],
         }
     )
-    session = _CompactSession(
-        _JsonCompactResponse(
-            {"object": "response.compaction", "compaction_summary": {"encrypted_content": "unexpected"}}
-        )
+    session = _CompactSession(_compact_sse_response())
+    await proxy_module.compact_responses(
+        payload,
+        headers={},
+        access_token="token",
+        account_id="acc_1",
+        session=cast(proxy_module.aiohttp.ClientSession, session),
     )
 
-    with pytest.raises(proxy_module.ProxyResponseError) as exc_info:
-        await proxy_module.compact_responses(
-            payload,
-            headers={},
-            access_token="token",
-            account_id="acc_1",
-            session=cast(proxy_module.aiohttp.ClientSession, session),
-        )
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.payload["error"]["code"] == "responses_compact_input_too_large"
-    assert exc_info.value.payload["error"]["param"] == "input"
-    assert session.calls == []
+    sent = cast(dict[str, Any], session.calls[0]["json"])
+    assert sent["input"][0]["content"][0]["image_url"] == "data:image/png;base64," + "A" * 500_000
 
 
 @pytest.mark.asyncio
@@ -53652,64 +53581,6 @@ async def test_responses_file_owner_resolution_batches_one_durable_lookup(monkey
 
 
 @pytest.mark.asyncio
-async def test_responses_file_owner_resolution_untrimmed_compact_probes_without_to_payload(monkeypatch):
-    service = proxy_service.ProxyService(_repo_factory(_RequestLogsRecorder()))
-    lookup_batches: list[set[str]] = []
-
-    async def get_live_account_ids(_repository, file_ids) -> dict[str, str]:
-        lookup_batches.append(set(file_ids))
-        return {"file_trimmed_owner": "acc_compact_owner"}
-
-    monkeypatch.setattr(
-        proxy_file_ops.FileAccountPinRepository,
-        "get_live_account_ids",
-        get_live_account_ids,
-    )
-    trimmed_payload = ResponsesCompactRequest.model_validate(
-        {
-            "model": "gpt-5.6-sol",
-            "instructions": "Compact",
-            "input": [
-                {"role": "user", "content": [{"type": "input_text", "text": "0" * 120_000}]},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "input_text", "text": "1" * 120_000},
-                        {"type": "input_file", "file_id": "file_trimmed_owner"},
-                    ],
-                },
-                {"role": "user", "content": [{"type": "input_text", "text": "2" * 120_000}]},
-                {"role": "user", "content": [{"type": "input_text", "text": "3" * 120_000}]},
-                {"role": "user", "content": [{"type": "input_text", "text": "4" * 120_000}]},
-            ],
-        }
-    )
-    assert await service._resolve_file_account_for_responses(trimmed_payload, {}, trim_compact_input=True) is None
-
-    def fail_to_payload(_self):
-        raise AssertionError("untrimmed file ownership probe must not call to_payload()")
-
-    monkeypatch.setattr(ResponsesCompactRequest, "to_payload", fail_to_payload)
-    assert (
-        await service._resolve_file_account_for_responses(trimmed_payload, {}, trim_compact_input=False)
-        == "acc_compact_owner"
-    )
-    assert lookup_batches == [{"file_trimmed_owner"}]
-
-    oversized_compaction_payload = ResponsesCompactRequest.model_validate(
-        {
-            "model": "external-compact-model",
-            "instructions": "Compact",
-            "input": [{"type": "compaction", "encrypted_content": "A" * 400_001}],
-        }
-    )
-    assert (
-        await service._resolve_file_account_for_responses(oversized_compaction_payload, {}, trim_compact_input=False)
-        is None
-    )
-
-
-@pytest.mark.asyncio
 async def test_finalize_file_database_lookup_failure_stops_before_upstream(monkeypatch):
     request_logs = _RequestLogsRecorder()
     service = proxy_service.ProxyService(_repo_factory(request_logs))
@@ -61856,10 +61727,7 @@ def test_compact_account_neutral_replay_payload_rejects_history_without_fresh_fo
     assert proxy_compact_service._compact_account_neutral_replay_payload(payload) is None
 
 
-def test_compact_account_neutral_replay_payload_rejects_wire_trimmed_history() -> None:
-    # An oversized history is trimmed on the wire to a head, marker, and tail;
-    # replaying that shortened transcript would compact an incomplete
-    # conversation, so the wire input must stay item-for-item identical.
+def test_compact_account_neutral_replay_preserves_large_history():
     oversized = "x" * 600_000
     payload = _compact_replay_request(
         input=[
@@ -61869,7 +61737,9 @@ def test_compact_account_neutral_replay_payload_rejects_wire_trimmed_history() -
             {"role": "user", "content": "please compact"},
         ]
     )
-    assert proxy_compact_service._compact_account_neutral_replay_payload(payload) is None
+    replay = proxy_compact_service._compact_account_neutral_replay_payload(payload)
+    assert replay is not None
+    assert replay.to_payload()["input"] == payload.input
 
 
 def test_compact_account_neutral_replay_payload_accepts_canonical_lite_full_resend() -> None:

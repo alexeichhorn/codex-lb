@@ -528,66 +528,6 @@ async def test_proxy_compact_no_accounts(async_client):
 
 
 @pytest.mark.asyncio
-async def test_proxy_compact_rejects_untrimmable_lite_prelude_before_account_selection(async_client):
-    payload = {
-        "model": "gpt-5.6-sol",
-        "instructions": "",
-        "input": [
-            {
-                "type": "additional_tools",
-                "role": "developer",
-                "tools": [
-                    {
-                        "type": "custom",
-                        "name": "exec",
-                        "format": {
-                            "type": "grammar",
-                            "syntax": "lark",
-                            "definition": "x" * 500_000,
-                        },
-                    }
-                ],
-            },
-            {"type": "message", "role": "developer", "content": "instructions"},
-        ],
-    }
-
-    response = await async_client.post("/backend-api/codex/responses/compact", json=payload)
-
-    assert response.status_code == 400
-    error = response.json()["error"]
-    assert error["code"] == "responses_compact_input_too_large"
-    assert error["param"] == "input"
-    assert "computer_screenshot" not in error["message"]
-
-
-@pytest.mark.asyncio
-async def test_proxy_compact_names_untrimmable_hosted_screenshot_before_account_selection(async_client):
-    """Compaction cannot slim a hosted computer screenshot, so its error names the item (#1950)."""
-    payload = {
-        "model": "gpt-5.6-sol",
-        "instructions": "",
-        "input": [
-            {"type": "computer_call", "call_id": "call-computer", "action": {"type": "screenshot"}},
-            {
-                "type": "computer_call_output",
-                "call_id": "call-computer",
-                "output": {"type": "computer_screenshot", "image_url": "data:image/png;base64," + "A" * 500_000},
-            },
-        ],
-    }
-
-    response = await async_client.post("/backend-api/codex/responses/compact", json=payload)
-
-    assert response.status_code == 400
-    error = response.json()["error"]
-    assert error["code"] == "responses_compact_input_too_large"
-    assert error["param"] == "input"
-    assert "computer_call_output with a computer_screenshot output" in error["message"]
-    assert "that compaction cannot slim; remove the screenshot or start a new thread." in error["message"]
-
-
-@pytest.mark.asyncio
 async def test_proxy_compact_strips_tool_fields_before_upstream(async_client, monkeypatch):
     email = "compact-tools@example.com"
     raw_account_id = "acc_compact_tools"
@@ -628,9 +568,7 @@ async def test_proxy_compact_strips_tool_fields_before_upstream(async_client, mo
 
 
 @pytest.mark.asyncio
-async def test_proxy_compact_preserves_historical_code_mode_side_effect_pair_before_ordinary_tail(
-    async_client, monkeypatch
-):
+async def test_proxy_compact_preserves_side_effect_pair_and_large_tail(async_client, monkeypatch):
     email = "compact-side-effect@example.com"
     raw_account_id = "acc_compact_side_effect"
     files = {"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")}
@@ -678,61 +616,10 @@ async def test_proxy_compact_preserves_historical_code_mode_side_effect_pair_bef
     assert isinstance(upstream_input, list)
     assert side_effect_call in upstream_input
     assert side_effect_output in upstream_input
-    assert all(
-        not (
-            isinstance(item, dict)
-            and item.get("role") == "assistant"
-            and item.get("content") == [{"type": "output_text", "text": ordinary_tail["content"]}]
-        )
-        for item in upstream_input
-    )
-
-
-@pytest.mark.asyncio
-async def test_proxy_compact_omits_oversized_optional_tool_tail_before_upstream(async_client, monkeypatch):
-    email = "compact-optional-tail@example.com"
-    raw_account_id = "acc_compact_optional_tail"
-    response = await async_client.post(
-        "/api/accounts/import",
-        files={"auth_json": ("auth.json", json.dumps(_make_auth_json(raw_account_id, email)), "application/json")},
-    )
-    assert response.status_code == 200
-
-    seen_payloads: list[dict[str, object]] = []
-
-    async def fake_compact(payload, headers, access_token, account_id):
-        del headers, access_token, account_id
-        seen_payloads.append(cast(dict[str, object], payload.to_payload()))
-        return CompactResponsePayload.model_validate({"object": "response.compaction", "output": []})
-
-    monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)
-    call = {
-        "type": "function_call",
-        "name": "read_file",
-        "call_id": "call-route-tail",
-        "arguments": "x" * 450_000,
+    assert upstream_input[-2] == {
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": ordinary_tail["content"]}],
     }
-    output = {
-        "type": "function_call_output",
-        "call_id": "call-route-tail",
-        "output": "latest ordinary result",
-    }
-    response = await async_client.post(
-        "/backend-api/codex/responses/compact",
-        json={
-            "model": "gpt-5.6-sol",
-            "instructions": "",
-            "input": [call, {"role": "assistant", "content": "middle"}, output],
-        },
-    )
-
-    assert response.status_code == 200
-    assert len(seen_payloads) == 1
-    compact_input = cast(list[object], seen_payloads[0]["input"])
-    assert call not in compact_input
-    assert output not in compact_input
-    assert "[compact trim]" in json.dumps(compact_input)
-    assert "most recent context" not in json.dumps(compact_input)
 
 
 @pytest.mark.asyncio
@@ -825,10 +712,10 @@ async def test_proxy_compact_success(async_client, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_proxy_compact_ignores_file_pin_from_trimmed_optional_history(async_client, monkeypatch):
+async def test_proxy_compact_honors_file_pin_in_large_history(async_client, monkeypatch):
     for raw_account_id, email in (
-        ("acc_compact_trim_file_owner", "compact-trim-file-owner@example.com"),
-        ("acc_compact_trim_selected", "compact-trim-selected@example.com"),
+        ("acc_compact_file_owner", "compact-trim-file-owner@example.com"),
+        ("acc_compact_other", "compact-trim-selected@example.com"),
     ):
         auth_json = _make_auth_json(raw_account_id, email)
         response = await async_client.post(
@@ -837,23 +724,13 @@ async def test_proxy_compact_ignores_file_pin_from_trimmed_optional_history(asyn
         )
         assert response.status_code == 200
 
-    from app.dependencies import get_proxy_service_for_app
-
     service = get_proxy_service_for_app(async_client._transport.app)
     async with SessionLocal() as session:
         accounts = (await session.execute(select(Account).order_by(Account.id))).scalars().all()
-    file_owner = next(account for account in accounts if account.chatgpt_account_id == "acc_compact_trim_file_owner")
-    selected_account = next(
-        account for account in accounts if account.chatgpt_account_id == "acc_compact_trim_selected"
-    )
-    await service._pin_file_account("file_compact_trimmed_optional", file_owner.id)
+    file_owner = next(account for account in accounts if account.chatgpt_account_id == "acc_compact_file_owner")
+    await service._pin_file_account("file_compact_history", file_owner.id)
 
     seen: dict[str, object] = {}
-
-    async def fake_select_account(self, deadline, **kwargs):
-        del self, deadline
-        seen["preferred_account_id"] = kwargs.get("preferred_account_id")
-        return proxy_module.AccountSelection(account=selected_account, error_message=None)
 
     async def fake_compact(payload, headers, access_token, account_id):
         del headers, access_token
@@ -861,7 +738,6 @@ async def test_proxy_compact_ignores_file_pin_from_trimmed_optional_history(asyn
         seen["upstream_payload"] = payload
         return CompactResponsePayload.model_validate({"object": "response.compaction", "output": []})
 
-    monkeypatch.setattr(proxy_module.ProxyService, "_select_account_with_budget_compatible", fake_select_account)
     monkeypatch.setattr(proxy_module, "core_compact_responses", fake_compact)
 
     response = await async_client.post(
@@ -875,7 +751,7 @@ async def test_proxy_compact_ignores_file_pin_from_trimmed_optional_history(asyn
                     "role": "assistant",
                     "content": [
                         {"type": "output_text", "text": "x" * 500_000},
-                        {"type": "input_file", "file_id": "file_compact_trimmed_optional"},
+                        {"type": "input_file", "file_id": "file_compact_history"},
                     ],
                 },
                 {"role": "user", "content": "continue after compaction"},
@@ -884,10 +760,9 @@ async def test_proxy_compact_ignores_file_pin_from_trimmed_optional_history(asyn
     )
 
     assert response.status_code == 200
-    assert seen["preferred_account_id"] is None
-    assert seen["upstream_account_id"] == "acc_compact_trim_selected"
+    assert seen["upstream_account_id"] == file_owner.chatgpt_account_id
     upstream_payload = cast(ResponsesCompactRequest, seen["upstream_payload"]).to_payload()
-    assert "file_compact_trimmed_optional" not in json.dumps(upstream_payload)
+    assert "file_compact_history" in json.dumps(upstream_payload)
 
 
 @pytest.mark.asyncio
@@ -1147,7 +1022,8 @@ async def test_proxy_compact_hides_upstream_quota_for_api_key_clients_when_setti
 
 
 @pytest.mark.asyncio
-async def test_proxy_compact_success_preserves_compaction_payload(async_client, monkeypatch):
+@pytest.mark.parametrize("path", ["/backend-api/codex/responses/compact", "/v1/responses/compact"])
+async def test_proxy_compact_success_preserves_compaction_payload(async_client, monkeypatch, path):
     email = "compact-pass-through@example.com"
     raw_account_id = "acc_compact_pass_through"
     auth_json = _make_auth_json(raw_account_id, email)
@@ -1164,8 +1040,14 @@ async def test_proxy_compact_success_preserves_compaction_payload(async_client, 
 
     monkeypatch.setattr(proxy_client_module, "lease_http_session", lease_session)
 
-    payload = {"model": "gpt-5.1", "instructions": "hi", "input": []}
-    response = await async_client.post("/backend-api/codex/responses/compact", json=payload)
+    monkeypatch.setattr(proxy_client_module, "discover_native_egress_client", lambda: None)
+    history = [
+        {"type": "function_call", "name": "read_file", "call_id": "call_1", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_1", "output": "x" * 500_000},
+        {"role": "user", "content": "y" * 500_000},
+    ]
+    payload = {"model": "gpt-5.1", "instructions": "hi", "input": history}
+    response = await async_client.post(path, json=payload)
 
     assert response.status_code == 200
     body = response.json()
@@ -1180,6 +1062,7 @@ async def test_proxy_compact_success_preserves_compaction_payload(async_client, 
     ]
     assert _session_call_url(session).endswith("/codex/responses")
     call_json = _session_call_json(session)
+    assert call_json["input"] == [*history, {"type": "compaction_trigger"}]
     assert call_json["stream"] is True
     assert call_json["store"] is False
     call_headers = cast(dict[str, str], session.calls[0]["headers"])

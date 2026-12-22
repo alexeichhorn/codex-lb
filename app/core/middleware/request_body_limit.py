@@ -22,7 +22,9 @@ REQUEST_BODY_TOO_LARGE_MESSAGE = "Request body exceeds the maximum allowed size"
 _RESPONSES_INGRESS_PATHS = frozenset(
     {
         "/backend-api/codex/responses",
+        "/backend-api/codex/responses/compact",
         "/v1/responses",
+        "/v1/responses/compact",
     }
 )
 _OPENAI_INGRESS_PATH_PREFIXES = (
