@@ -1,5 +1,10 @@
 # Contributing to codex-lb
 
+In `alexeichhorn/codex-lb`, [PR checks and the main dashboard wheel](../openspec/specs/github-automation/spec.md#requirement-fork-workflow-triggers)
+are the only workflows. References below to release guards, merge queues and
+automated budget checks describe upstream. Run the budget checker locally with
+`python3 .github/scripts/check_simplicity_budgets.py`.
+
 Thanks for thinking about contributing to codex-lb! This document covers
 everything you need to get from "clone" to "merged PR" without re-discovering
 the conventions yourself.

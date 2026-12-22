@@ -1,8 +1,17 @@
 # Context: github-automation
 
-Normative requirements live in [`spec.md`](./spec.md). This document currently
-covers the Simplicity budgets check and the Release guards workflow; the
-codex-review label-sync machinery is summarized in the spec's Purpose.
+## Fork workflows
+
+The [fork workflow policy](spec.md#requirement-fork-workflow-triggers) applies to
+`alexeichhorn/codex-lb`. The budget and release guard sections below describe upstream.
+
+The fork has no required check names. A docs-only PR can build the site without
+starting PostgreSQL or scheduling pytest runners. Marking a draft ready keeps the
+original checks. A direct push to main bypasses PR tests and publishes the
+[dashboard wheel](../release-automation/context.md) after its asset checks.
+
+When syncing upstream, check for restored workflows. The fork has no release
+token or Pages deployment.
 
 ## Simplicity budgets check
 

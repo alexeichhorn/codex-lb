@@ -17,6 +17,7 @@ except ModuleNotFoundError:
     from github_api import GitHubApiError, next_link, request_json
 
 FILTERS = {
+    "docs": ["docs/**", "mkdocs.yml", "pyproject.toml", "uv.lock", ".github/workflows/ci.yml"],
     "frontend": [
         "frontend/**",
         "Makefile",
@@ -134,6 +135,7 @@ def _pull_request_files(event: dict[str, Any]) -> list[str]:
                 flush=True,
             )
             return [
+                "docs/__github_api_unavailable__",
                 "frontend/__github_api_unavailable__",
                 "app/__github_api_unavailable__",
                 "deploy/helm/__github_api_unavailable__",
