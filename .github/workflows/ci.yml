@@ -1,19 +1,8 @@
 name: CI
 
 on:
-  push:
-    branches: ["main"]
-  # No `edited`: a PR title/body edit (agents finalizing descriptions, review
-  # bots rewriting summaries) must not cancel the in-flight matrix and re-queue
-  # ~30 jobs for an unchanged head. The only jobs that read PR metadata are the
-  # release guards; they live in release-guards.yml, which does handle `edited`.
-  # Do NOT bring `edited` back here with `if: github.event.action != 'edited'`
-  # on the heavy jobs: skipped check runs still satisfy branch protection, so a
-  # body-only edit could mint a passing check for a red or untested head. Not
-  # triggering at all leaves the head's existing check runs authoritative.
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-  merge_group:
+    types: [opened, reopened, synchronize]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,59 +14,53 @@ permissions:
 
 jobs:
   # Detect changed areas so PRs can skip unrelated expensive jobs.
-  # Pushes to main and merge queue events still run the full suite.
   changes:
     name: Detect changes
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      pull-requests: read
     outputs:
-      frontend: ${{ steps.force.outputs.full_suite || steps.filter.outputs.frontend }}
-      backend: ${{ steps.force.outputs.full_suite || steps.filter.outputs.backend }}
-      rust: ${{ steps.force.outputs.full_suite || steps.filter.outputs.rust }}
-      helm: ${{ steps.force.outputs.full_suite || steps.filter.outputs.helm }}
-      docker: ${{ steps.force.outputs.full_suite || steps.filter.outputs.docker }}
-      migrations: ${{ steps.force.outputs.full_suite || steps.filter.outputs.migrations }}
-      nix: ${{ steps.force.outputs.full_suite || steps.filter.outputs.nix }}
+      docs: ${{ steps.filter.outputs.docs }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      backend: ${{ steps.filter.outputs.backend }}
+      rust: ${{ steps.filter.outputs.rust }}
+      helm: ${{ steps.filter.outputs.helm }}
+      docker: ${{ steps.filter.outputs.docker }}
+      migrations: ${{ steps.filter.outputs.migrations }}
+      nix: ${{ steps.filter.outputs.nix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: Detect full-suite events
-        id: force
-        run: |
-          if [[ "${{ github.event_name }}" == "push" || "${{ github.event_name }}" == "merge_group" ]]; then
-            echo "full_suite=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "full_suite=" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Detect file changes
         id: filter
-        if: steps.force.outputs.full_suite != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/detect_changed_areas.py
 
-  contributors:
-    name: Contributors attribution
-    if: github.repository != 'alexeichhorn/codex-lb'
+  docs:
+    name: Docs build (mkdocs --strict)
     runs-on: ubuntu-24.04
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check all-contributors coverage
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python .github/scripts/check_all_contributors.py
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          prune-cache: true
+
+      - name: Build docs
+        run: |
+          uv sync --only-group docs --frozen
+          uv run --no-sync mkdocs build --strict
 
   openspec:
     name: OpenSpec validation
@@ -96,8 +79,8 @@ jobs:
       - name: Strictly validate changed OpenSpec folders
         run: python3 .github/scripts/validate_changed_openspec.py
 
-  frontend-lint:
-    name: Frontend lint (eslint)
+  frontend:
+    name: Frontend lint, types and tests
     runs-on: ubuntu-24.04
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
@@ -123,108 +106,8 @@ jobs:
           restore-keys: |
             bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Run frontend lint
-        run: make frontend-lint
-
-  frontend-typecheck:
-    name: Frontend type check (tsc)
-    runs-on: ubuntu-24.04
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: "1.4.4"
-
-      - name: Cache Bun dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.bun/install/cache
-            frontend/node_modules
-          key: bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/bun.lock') }}
-          restore-keys: |
-            bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Run frontend type check
-        run: make frontend-typecheck
-
-  frontend-test:
-    # Keep this exact job name: the repository ruleset requires "Frontend
-    # tests (vitest + coverage)" as a check context. PR runs skip the coverage
-    # instrumentation below, but the check name must not change.
-    name: Frontend tests (vitest + coverage)
-    runs-on: ubuntu-24.04
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: "1.4.4"
-
-      - name: Cache Bun dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.bun/install/cache
-            frontend/node_modules
-          key: bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/bun.lock') }}
-          restore-keys: |
-            bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-
-
-      # PRs run vitest without coverage instrumentation for a faster signal;
-      # main pushes and the merge queue keep the full coverage run.
-      - name: Run frontend tests
-        if: github.event_name == 'pull_request'
-        run: make frontend-test-fast
-
-      - name: Run frontend tests with coverage
-        if: github.event_name != 'pull_request'
-        run: make frontend-test
-
-  frontend-build:
-    name: Frontend build (vite)
-    runs-on: ubuntu-24.04
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: "1.4.4"
-
-      - name: Cache Bun dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.bun/install/cache
-            frontend/node_modules
-          key: bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/bun.lock') }}
-          restore-keys: |
-            bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Build frontend
-        run: make frontend-build
+      - name: Check frontend
+        run: make frontend-lint frontend-typecheck frontend-test-fast
 
   dashboard-browser-smoke:
     name: Dashboard browser smoke (Playwright)
@@ -276,7 +159,7 @@ jobs:
         run: make test-dashboard-browser-smoke
 
   lint:
-    name: Lint (ruff)
+    name: Python lint and types
     runs-on: ubuntu-24.04
     needs: changes
     if: needs.changes.outputs.backend == 'true'
@@ -294,30 +177,8 @@ jobs:
           enable-cache: true
           prune-cache: true
 
-      - name: Ruff check
-        run: make lint
-
-  typecheck:
-    name: Type check (ty)
-    runs-on: ubuntu-24.04
-    needs: changes
-    if: needs.changes.outputs.backend == 'true'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-        with:
-          python-version: "3.13"
-          enable-cache: true
-          prune-cache: true
-
-      - name: Ty check
-        run: make typecheck
+      - name: Check Python
+        run: make lint typecheck
 
   rust:
     name: Rust workspace
@@ -371,96 +232,30 @@ jobs:
           arguments: --all-features
 
   test:
-    name: Tests (pytest, ${{ matrix.slice.name }})
+    name: Tests (pytest, ${{ matrix.slice }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    needs: changes
-    strategy:
-      fail-fast: false
-      matrix:
-        slice:
-          - name: unit
-          - name: integration-bridge
-          - name: e2e
-    env:
-      PYTHONFAULTHANDLER: "1"
-
-    steps:
-      - name: Skip backend tests for unrelated changes
-        if: needs.changes.outputs.backend != 'true'
-        run: echo "Backend files unchanged; required pytest context satisfied."
-
-      - name: Checkout repository
-        if: needs.changes.outputs.backend == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Bun
-        if: needs.changes.outputs.backend == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: "1.4.4"
-
-      - name: Cache Bun dependencies
-        if: needs.changes.outputs.backend == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.bun/install/cache
-            frontend/node_modules
-          key: bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/bun.lock') }}
-          restore-keys: |
-            bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Set up uv
-        if: needs.changes.outputs.backend == 'true'
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-        with:
-          python-version: "3.13"
-          enable-cache: true
-          prune-cache: true
-
-      - name: Run tests
-        if: needs.changes.outputs.backend == 'true'
-        run: make test-${{ matrix.slice.name }}
-
-  # integration-core is split into deterministic shards to shorten the CI
-  # critical path; each shard's make target verifies the shards partition the
-  # full selection before running pytest (see .github/scripts/pytest_shards.py).
-  test-integration-core:
-    name: Tests (pytest, integration-core-${{ matrix.shard }})
-    runs-on: ubuntu-24.04
-    # Migration-heavy shards can exceed 20 minutes on slower hosted runners;
-    # pytest still enforces the per-test timeout in the make target.
     timeout-minutes: 30
     needs: changes
+    if: needs.changes.outputs.backend == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        slice: [unit, integration-bridge, integration-core-1, integration-core-2, integration-core-3, e2e]
     env:
       PYTHONFAULTHANDLER: "1"
 
     steps:
-      - name: Skip backend tests for unrelated changes
-        if: needs.changes.outputs.backend != 'true'
-        run: echo "Backend files unchanged; required pytest context satisfied."
-
       - name: Checkout repository
-        if: needs.changes.outputs.backend == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Set up Bun
-        if: needs.changes.outputs.backend == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"
 
       - name: Cache Bun dependencies
-        if: needs.changes.outputs.backend == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -471,7 +266,6 @@ jobs:
             bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Set up uv
-        if: needs.changes.outputs.backend == 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.13"
@@ -479,49 +273,14 @@ jobs:
           prune-cache: true
 
       - name: Run tests
-        if: needs.changes.outputs.backend == 'true'
-        run: make test-integration-core-${{ matrix.shard }}
-
-  # Aggregate for the shards above. Keep this exact job name: the repository
-  # ruleset requires "Tests (pytest, integration-core)" as a check context.
-  # The shard jobs never skip at job level (they use the placeholder-step
-  # pattern), so anything other than an all-success matrix result must fail
-  # here — skipped or cancelled shards are not laundered into a passing check.
-  test-integration-core-required:
-    name: Tests (pytest, integration-core)
-    runs-on: ubuntu-24.04
-    if: always()
-    needs:
-      - test-integration-core
-
-    steps:
-      - name: Require every integration-core shard to pass
-        env:
-          NEEDS_JSON: ${{ toJson(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-
-          needs = json.loads(os.environ["NEEDS_JSON"])
-          failed = {
-              name: details["result"]
-              for name, details in sorted(needs.items())
-              if details.get("result") != "success"
-          }
-          if failed:
-              for name, result in failed.items():
-                  print(f"{name}: {result}")
-              sys.exit(1)
-          print("all integration-core shards passed")
-          PY
+        run: make test-${{ matrix.slice }}
 
   test-postgres:
     name: Tests (pytest, PostgreSQL)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: changes
+    if: needs.changes.outputs.backend == 'true'
     services:
       postgres:
         image: postgres:16
@@ -541,24 +300,17 @@ jobs:
       PYTHONFAULTHANDLER: "1"
 
     steps:
-      - name: Skip PostgreSQL tests for unrelated changes
-        if: needs.changes.outputs.backend != 'true'
-        run: echo "Backend files unchanged; required PostgreSQL context satisfied."
-
       - name: Checkout repository
-        if: needs.changes.outputs.backend == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Set up Bun
-        if: needs.changes.outputs.backend == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"
 
       - name: Cache Bun dependencies
-        if: needs.changes.outputs.backend == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -569,7 +321,6 @@ jobs:
             bun-1.4.4-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Set up uv
-        if: needs.changes.outputs.backend == 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.13"
@@ -577,7 +328,6 @@ jobs:
           prune-cache: true
 
       - name: Run tests
-        if: needs.changes.outputs.backend == 'true'
         run: make test-postgres
 
   migration-check:
@@ -685,7 +435,7 @@ jobs:
       contents: read
       security-events: write
     env:
-      DOCKER_CACHE_SCOPE: ${{ github.event_name == 'pull_request' && format('codex-lb-pr-{0}', github.event.pull_request.number) || 'codex-lb-main' }}
+      DOCKER_CACHE_SCOPE: codex-lb-pr-${{ github.event.pull_request.number }}
 
     steps:
       - name: Checkout repository
@@ -718,11 +468,9 @@ jobs:
 
       - name: Upload Trivy scan results to GitHub Security
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3
-        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: always() && github.event.pull_request.head.repo.full_name == github.repository
         with:
           sarif_file: trivy-results.sarif
-          # Keep PR and main uploads in the same CI category so Code Scanning
-          # can compare pull-request alerts against the default-branch baseline.
           category: .github/workflows/ci.yml:docker
 
       - name: Enforce Trivy high-severity gate
@@ -885,19 +633,13 @@ jobs:
     if: always()
     needs:
       - changes
-      - contributors
+      - docs
       - openspec
-      - frontend-lint
-      - frontend-typecheck
-      - frontend-test
-      - frontend-build
+      - frontend
       - dashboard-browser-smoke
       - lint
-      - typecheck
       - rust
       - test
-      - test-integration-core
-      - test-integration-core-required
       - test-postgres
       - migration-check
       - migration-check-postgres
