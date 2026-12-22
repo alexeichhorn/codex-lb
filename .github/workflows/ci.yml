@@ -64,6 +64,7 @@ jobs:
 
   contributors:
     name: Contributors attribution
+    if: github.repository != 'alexeichhorn/codex-lb'
     runs-on: ubuntu-24.04
 
     steps:

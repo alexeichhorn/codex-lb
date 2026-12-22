@@ -1,7 +1,7 @@
 # release-automation Specification
 
 ## Purpose
-Governs the GitHub workflow that keeps the beta release PR in sync with the release-please train. When the train moves before a beta PR merges, older automation-created beta PRs must be closed and their branches removed so a stale PR cannot be merged, while manual, protected, and current beta PRs are preserved and newly created beta PRs carry a changelog consistent with the stable release PR.
+Covers the fork's main wheel and the workflow that keeps the beta release PR in sync with the release-please train. When the train moves before a beta PR merges, older automation-created beta PRs must be closed and their branches removed so a stale PR cannot be merged, while manual, protected, and current beta PRs are preserved and newly created beta PRs carry a changelog consistent with the stable release PR.
 ## Requirements
 ### Requirement: Superseded beta release PR cleanup
 
@@ -61,3 +61,21 @@ The beta release sync workflow SHALL include a generated changelog section in th
 - **THEN** the PR body includes a `Changes since v1.20.0-beta.2` section
 - **AND** the section lists the releasable Conventional Commit subjects included in that beta PR
 
+### Requirement: Dashboard wheel for the fork's main branch
+
+On pushes to `alexeichhorn/codex-lb` main, the fork workflow SHALL build the dashboard and package it with the proxy. Only the fork's publish job SHALL have write access. The wheel SHALL be available through one documented uvx command independent of versioned releases.
+
+#### Scenario: A merge updates the fork without a version bump
+
+- **WHEN** a merge to main builds successfully with the same project version
+- **THEN** running the same command again installs the new build and serves the dashboard, JavaScript and CSS without a local frontend build
+
+#### Scenario: The wheel lacks dashboard assets
+
+- **WHEN** the wheel lacks the dashboard entry page, JavaScript or CSS
+- **THEN** verification fails before the workflow can replace the published wheel
+
+#### Scenario: Another repository receives the workflow
+
+- **WHEN** a push lands on main in any other repository
+- **THEN** the fork workflow skips both jobs
